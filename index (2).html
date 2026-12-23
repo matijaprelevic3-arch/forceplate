@@ -1,0 +1,141 @@
+<!doctype html><html lang="sr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes"><title>Force Plate Lab</title>
+<style>
+:root{--bg:#eef2f4;--card:#fff;--ink:#14232d;--mut:#5b6d79;--line:#cdd8de;--acc:#00795f;--warn:#a85a00;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#101b23;--card:#1a2a35;--ink:#e8f0f4;--mut:#9db0bd;--line:#304553;--acc:#48d6b5;--warn:#ffbf69;color-scheme:dark}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px "Avenir Next",system-ui,sans-serif;padding:calc(10px + env(safe-area-inset-top)) 12px calc(20px + env(safe-area-inset-bottom));max-width:700px;margin:auto}
+button,select,input{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px;min-width:0}
+button.go{background:var(--acc);color:var(--bg);font-weight:700}
+.row{display:flex;gap:8px;margin:8px 0}.row>*{flex:1}
+#mass{font-size:56px;font-weight:700;font-variant-numeric:tabular-nums}
+canvas{width:100%;height:240px;background:var(--card);border-radius:8px}
+#res{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}#res div{display:flex;justify-content:space-between;border-bottom:1px solid var(--line);padding:7px 0}
+#bar{height:14px;background:var(--line);border-radius:7px;overflow:hidden}#bar i{display:block;height:100%;width:0;transition:width .1s}
+#flash{position:fixed;inset:0;background:#35e08a;display:none;z-index:9;pointer-events:none}
+button,select,input{border-radius:12px!important}#mass,#res{background:var(--card);border-radius:14px;padding:6px 12px}
+#msg{color:var(--warn);min-height:22px}details{margin-top:14px;border-top:1px solid var(--line);padding-top:10px}
+#hist div{display:flex;justify-content:space-between;gap:8px;padding:6px 0}
+</style></head><body>
+<div class="row"><button id="con">Повежи плочу</button></div>
+<div id="mass">— kg</div>
+<div class="row"><select id="ath"></select><select id="test"></select></div>
+<div id="bar"><i></i></div><div id="flash"></div><canvas id="cv"></canvas><div id="msg">Повежи плочу, испразни је и притисни Нула.</div>
+<div class="row"><button id="tare">Нула</button><button id="start" class="go">Старт</button></div>
+<div id="res"></div><div id="sum"></div>
+<details><summary>Напредак и извјештај</summary><canvas id="pg"></canvas><div class="row"><button id="pdf">Извјештај</button></div></details>
+<details><summary>Спортисти</summary><div class="row"><input id="name" placeholder="Име и презиме"><input id="bw" type="number" inputmode="decimal" placeholder="kg"></div>
+<div class="row"><button id="weigh">Измјери тежину</button><button id="add">Сачувај</button></div></details>
+<details><summary>Калибрација</summary><p>Притисни Нула на празној плочи, стави познати тег и унеси његову масу.</p>
+<div class="row"><input id="known" type="number" inputmode="decimal" placeholder="kg"><button id="cal">Калибриши</button></div><div id="cpk"></div></details>
+<details><summary>Историја</summary><div id="hist"></div>
+<div class="row"><button id="csv">Извези CSV</button><button id="bak">Резервна копија</button></div><label>Врати копију <input id="imp" type="file" accept=".json"></label></details>
+<script>
+const $=i=>document.getElementById(i),G=9.80665;
+const TESTS=["Squat Jump (SJ)","Counter Movement Jump (CMJ)","Abalak's Jump (AJ)","Drop Jump","Pogo Jumps (PJ)","Calf Iso Push L","Calf Iso Push R","Squat Iso Push L","Squat Iso Push R","Hams Iso Push L","Hams Iso Push R","Seated Calf Iso L","Seated Calf Iso R"];
+let db={ath:{},tests:[],tare:0,cpk:0};
+try{Object.assign(db,JSON.parse(localStorage.fpl||"{}"))}catch(e){}
+const save=()=>{try{localStorage.fpl=JSON.stringify(db)}catch(e){say("Меморија је пуна. Извези копију и обриши старе тестове.")}};
+const say=t=>$("msg").textContent=t;
+let live=[],rec=null,shown=[];
+function lists(){const a=$("ath").value;$("ath").replaceChildren(...Object.keys(db.ath).map(n=>new Option(n)));if(db.ath[a])$("ath").value=a;
+ $("cpk").textContent=db.cpk?"Фактор: "+db.cpk.toFixed(2)+" по kg":"Плоча није калибрисана.";
+ $("hist").replaceChildren(...db.tests.slice().reverse().map(t=>{const d=document.createElement("div"),s=document.createElement("span"),o=document.createElement("button"),x=document.createElement("button");
+ s.textContent=`${t.date.slice(0,10)} ${t.ath}, ${t.test}`;o.textContent="Отвори";x.textContent="Обриши";
+ o.onclick=()=>{shown=t.s;marks=t.marks||[];results(t.m);draw();scrollTo(0,0)};
+ x.onclick=()=>{if(x.textContent==="Сигурно?"){db.tests=db.tests.filter(y=>y!==t);save();lists()}else x.textContent="Сигурно?"};d.append(s,o,x);return d}))}
+for(const[g,f]of[["Скокови",true],["Изометрија",false]]){const o=document.createElement("optgroup");o.label=g;TESTS.filter(t=>/Jump|Pogo/.test(t)===f).forEach(t=>o.append(new Option(t)));$("test").append(o)}
+const med=a=>{a=a.slice().sort((x,y)=>x-y);return a[a.length>>1]};
+const kg=r=>(db.tare-r)/db.cpk;
+function onData(e){const p=new TextDecoder().decode(e.target.value).split(",").map(Number);
+ const raw=p.pop(),t=p.length?p[0]:performance.now();if(!isFinite(raw))return;
+ live.push([t,raw]);if(live.length>400)live.shift();
+ if(rec){rec.s.push([t,raw]);if(rec.go!==null){if(rec.s.length%8==0)autoStop()}else still(t)}}
+function still(t){const w=rec.s.filter(p=>t-p[0]<=1000),f=w.map(p=>kg(p[1])*G),mean=f.reduce((a,b)=>a+b,0)/f.length,
+ sd=Math.sqrt(f.reduce((a,b)=>a+(b-mean)**2,0)/f.length),seated=/Seated|Hams/.test(rec.test),load=rec.bw*G;
+ const ok=sd<=Math.max(10,load*.015)&&(seated||(mean>=load*.85&&(!isJump(rec.test)||mean<=load*1.15)));
+ const level=ok?Math.min((t-w[0][0])/900,1):.15;bar(level,!ok?"#e5484d":level<1?"#f5c542":"#35c46a");
+ if(level>=1&&w.length>=20){rec.base=mean;rec.sd=sd;rec.go=t-rec.s[0][0];rec.s=w;rec.go=w.at(-1)[0]-w[0][0];go()}}
+const bar=(l,c)=>{const i=$("bar").firstChild;i.style.width=l*100+"%";i.style.background=c};
+function go(){say("КРЕНИ!");$("flash").style.display="block";setTimeout(()=>$("flash").style.display="none",1000)}
+setInterval(()=>{if(!live.length)return;const r=live.at(-1)[1];$("mass").textContent=db.cpk?kg(r).toFixed(1)+" kg":r;if(rec||!shown.length)draw()},100);
+function draw(){const c=$("cv"),x=c.getContext("2d");c.width=c.clientWidth*2;c.height=480;
+ const d=rec?force(rec.s):shown.length?shown:force(live);if(d.length<2)return;
+ const max=Math.max(100,...d.map(p=>p[1]))*1.1,t0=d[0][0],span=d.at(-1)[0]-t0||1;
+ x.strokeStyle=getComputedStyle(document.body).getPropertyValue("--acc");x.lineWidth=3;x.beginPath();
+ d.forEach((p,i)=>x[i?"lineTo":"moveTo"]((p[0]-t0)/span*c.width,470-Math.max(0,p[1])/max*450));x.stroke();if(!rec&&shown.length){x.fillStyle="#d98324";marks.forEach(m=>x.fillRect((m-t0)/span*c.width,0,3,c.height))}
+ x.fillStyle=x.strokeStyle;x.font="24px sans-serif";x.fillText(Math.round(max)+" N",8,28)}
+const force=s=>db.cpk?s.map(p=>[p[0],kg(p[1])*G]):[];
+const isJump=n=>/Jump|Pogo/.test(n);
+function flights(d,bw){const off=Math.min(50,Math.max(15,bw*G*.08)),out=[];
+ for(let i=1;i<d.length;i++)if(d[i][1]<off&&d[i-1][1]>=off){let j=i;while(j<d.length&&d[j][1]<off)j++;if(j==d.length)break;
+  const cross=k=>d[k-1][0]+(d[k][0]-d[k-1][0])*(off-d[k-1][1])/(d[k][1]-d[k-1][1]);
+  const a=cross(i),b=cross(j),ft=(b-a)/1000;if(ft>=.1&&ft<1.5)out.push({i,j,a,b,ft});i=j}return out}
+function onsetAt(d,base,sd,go){const band=Math.max(20,5*sd);
+ for(let i=1;i<d.length-1;i++)if(d[i][0]>=go&&Math.abs(d[i][1]-base)>band&&Math.abs(d[i+1][1]-base)>band)return d[i][0]-30;return null}
+function extras(d,base,on,off,h){let v=0,p=0;const seg=d.filter(x=>x[0]>=on&&x[0]<=off);
+ for(let i=1;i<seg.length;i++){v+=((seg[i][1]+seg[i-1][1])/2-base)*(seg[i][0]-seg[i-1][0])/1000/(base/G);p=Math.max(p,seg[i][1]*v)}
+ return{"mRSI":(h/100/((off-on)/1000)).toFixed(2),"Импулс Ns":(v*base/G).toFixed(0),"Брзина m/s":v.toFixed(2),"Снага W":p.toFixed(0)}}
+let marks=[];
+function analyse(d,test,bw,q){marks=[];const on0=q?onsetAt(d,q.base,q.sd,q.go):null;const peakOf=a=>Math.max(...a.map(p=>p[1]));
+ if(isJump(test)){let f=flights(d,bw);const all=f;if(test=="Drop Jump")f=f.slice(1);
+  if(!f.length)return null;
+  const j=f.map(fl=>{let start,prev=all[all.indexOf(fl)-1];
+   if(prev&&/Drop|Pogo/.test(test))start=prev.b;else if(on0!==null&&on0<fl.a)start=on0;else{let k=fl.i-1;while(k>1&&!(Math.abs(d[k][1]-bw*G)<bw*G*.05&&Math.abs(d[k-1][1]-bw*G)<bw*G*.05))k--;start=d[k][0]}
+   const seg=d.filter(p=>p[0]>=start&&p[0]<=fl.a),ct=(fl.a-start)/1000;
+   let rfd=0;for(let k=1;k<seg.length;k++){const dt=(seg[k][0]-seg[k-1][0])/1000;if(dt>0)rfd=Math.max(rfd,(seg[k][1]-seg[k-1][1])/dt)}
+   return{a:fl.a,b:fl.b,on:start,h:100*G*fl.ft*fl.ft/8,ft:fl.ft*1000,ct:ct*1000,rsi:ct>0?fl.ft/ct:0,pf:seg.length?peakOf(seg):0,rfd,land:peakOf(d.filter(p=>p[0]>=fl.b&&p[0]<=fl.b+250))}});
+  const best=j.reduce((a,b)=>b.h>a.h?b:a);
+  marks=[best.on,best.a,best.b];
+  const more=q&&on0!==null&&!/Drop|Pogo/.test(test)?extras(d,q.base,on0,best.a,best.h):{};
+  return{...more,"Висина cm":best.h.toFixed(1),"Лет ms":best.ft.toFixed(0),"Контакт ms":best.ct.toFixed(0),"RSI":best.rsi.toFixed(2),"Макс. сила N":best.pf.toFixed(0),"RFD N/s":best.rfd.toFixed(0),"Доскок N":best.land.toFixed(0),"Скокова":j.length}}
+ const base=/Seated|Hams/.test(test)?0:q?q.base:bw*G;
+ const i=d.findIndex(p=>(!q||p[0]>=q.go)&&p[1]-(q?q.base:base)>(q?Math.max(20,5*q.sd):50));if(i<0)return null;
+ const on=q?Math.max(0,d[i][0]-30):d[i][0],seg=d.slice(i);marks=[on];const pk=seg.reduce((a,b)=>b[1]>a[1]?b:a);
+ const m={"Макс. сила N":(pk[1]-base).toFixed(0),"До врха ms":(pk[0]-on).toFixed(0)};
+ for(const ms of[50,100,150,200]){const p=seg.find(p=>p[0]-on>=ms);m[`Сила на ${ms} ms`]=p?(p[1]-base).toFixed(0):"—"}return m}
+function results(m){$("res").replaceChildren(...Object.entries(m||{}).map(([k,v])=>{const d=document.createElement("div"),a=document.createElement("span"),b=document.createElement("b");a.textContent=k;b.textContent=v;d.append(a,b);return d}))}
+function autoStop(){const d=force(rec.s),end=d.at(-1)[0],last=d.filter(p=>end-p[0]<=1000).map(p=>p[1]);
+ if(end-d[0][0]<2000||last.length<8)return;const range=Math.max(...last)-Math.min(...last);
+ if(isJump(rec.test)){const f=flights(d,rec.bw),need=rec.test=="Drop Jump"?2:/Pogo/.test(rec.test)?4:1;
+  if(f.length>=need&&end-f.at(-1).b>1200&&range<60)stop()}
+ else{const base=/Seated|Hams/.test(rec.test)?0:rec.base??rec.bw*G;
+  if(d.some(p=>p[1]-base>50)&&Math.max(...last)-base<20)stop()}}
+function stop(){const r=rec;rec=null;$("start").textContent="Старт";const d=force(r.s);if(d.length<10)return say("Нема довољно података.");
+ const t0=d[0][0];shown=d.map(p=>[Math.round(p[0]-t0),Math.round(p[1]*10)/10]);const q=r.go===null||/Drop|Pogo/.test(r.test)?null:{base:r.base,sd:r.sd,go:r.go};const m=analyse(shown,r.test,r.bw,q);bar(0,"");
+ results(m);db.tests.push({date:new Date().toISOString(),ath:r.ath,test:r.test,bw:r.bw,s:shown,m,marks});save();lists();draw();progress();
+ say(m?"Тест је сачуван.":"Сачувано, али покрет није препознат.")}
+$("start").onclick=()=>{if(rec)return stop();const ath=$("ath").value;
+ if(!live.length||!db.cpk)return say("Прво повежи и калибриши плочу.");if(!ath)return say("Додај спортисту.");
+ rec={ath,test:$("test").value,bw:db.ath[ath],s:[],go:/Drop|Pogo/.test($("test").value)?0:null};shown=[];results();$("start").textContent="Стоп";say(rec.go===null?"МИРУЈ…":"Снима се.")};
+const recent=()=>med(live.slice(-80).map(p=>p[1]));
+$("tare").onclick=()=>{if(rec||!live.length)return;db.tare=recent();save();say("Нула је постављена.")};
+$("cal").onclick=()=>{const k=+$("known").value,c=(db.tare-recent())/k;if(!(k>0&&c>0&&live.length))return say("Провјери везу, нулу и тег.");db.cpk=c;save();lists();say("Калибрисано.")};
+$("weigh").onclick=()=>{if(!db.cpk||!live.length)return say("Прво повежи и калибриши плочу.");$("bw").value=kg(recent()).toFixed(1)};
+$("add").onclick=()=>{const n=$("name").value.trim(),w=+$("bw").value;if(!n||!(w>0))return say("Унеси име и тежину.");db.ath[n]=w;save();lists();$("ath").value=n;say("Спортиста је сачуван.")};
+async function share(name,text){const f=new File([text],name,{type:"text/plain"});
+ if(navigator.canShare?.({files:[f]}))return navigator.share({files:[f]}).catch(()=>{});
+ const a=document.createElement("a");a.href=URL.createObjectURL(f);a.download=name;a.click()}
+$("csv").onclick=()=>share("force_plate.csv","athlete,test,date,time_ms,force_n\n"+db.tests.flatMap(t=>t.s.map(p=>[`"${t.ath}"`,`"${t.test}"`,t.date,...p])).join("\n"));
+$("bak").onclick=()=>share("force_plate_backup.json",JSON.stringify(db));
+$("imp").onchange=async e=>{try{const n=JSON.parse(await e.target.files[0].text());if(!n.ath||!Array.isArray(n.tests))throw 0;db=n;save();lists();say("Копија је враћена.")}catch(x){say("Фајл није исправна копија.")}};
+$("con").onclick=async()=>{if(!navigator.bluetooth)return say("Овај прегледач нема Bluetooth. На ајфону отвори у апликацији Bluefy.");
+ try{const dev=await navigator.bluetooth.requestDevice({filters:[{name:"ForcePlate-BLE"}],optionalServices:["12345678-1234-1234-1234-1234567890ab"]});
+ const s=await(await dev.gatt.connect()).getPrimaryService("12345678-1234-1234-1234-1234567890ab");
+ const c=await s.getCharacteristic("abcdefab-1234-1234-1234-abcdefabcdef");c.addEventListener("characteristicvaluechanged",onData);await c.startNotifications();
+ live=[];shown=[];$("con").textContent="Повезано";
+ dev.addEventListener("gattserverdisconnected",()=>{live=[];$("con").textContent="Повежи плочу";$("mass").textContent="— kg";if(rec){rec=null;$("start").textContent="Старт";say("Веза је прекинута, тест није сачуван.")}})}
+ catch(e){say("Повезивање није успјело: "+e.message)}};
+const key=t=>isJump(t)?"Висина cm":"Макс. сила N";
+function progress(){const a=$("ath").value,t=$("test").value,k=key(t),v=db.tests.filter(x=>x.ath===a&&x.test===t&&x.m&&x.m[k]).map(x=>+x.m[k]);
+ const best=Math.max(...v),avg=v.reduce((p,q)=>p+q,0)/v.length;
+ $("sum").textContent=v.length?`Најбољи ${best} · просјек ${avg.toFixed(1)} · посљедњи од најбољег ${(v.at(-1)-best).toFixed(1)}`:"";
+ const c=$("pg"),x=c.getContext("2d");c.width=600;c.height=480;if(!v.length)return;
+ x.strokeStyle=x.fillStyle=getComputedStyle(document.body).getPropertyValue("--acc");x.lineWidth=4;x.beginPath();
+ v.forEach((y,i)=>{const px=20+i*560/Math.max(1,v.length-1),py=460-y/best*420;x[i?"lineTo":"moveTo"](px,py);x.fillRect(px-5,py-5,10,10)});x.stroke();x.font="28px sans-serif";x.fillText(k+" — макс. "+best,20,30)}
+$("ath").onchange=$("test").onchange=progress;document.querySelectorAll("details").forEach(d=>d.ontoggle=progress);
+const esc=t=>String(t).replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
+$("pdf").onclick=()=>{progress();const a=$("ath").value,t=$("test").value,l=db.tests.filter(x=>x.ath===a&&x.test===t&&x.m).at(-1);if(!l)return say("Нема резултата за овај тест.");
+ share("izvjestaj.html",`<meta charset="utf-8"><h2>${esc(a)} — ${esc(t)}</h2><p>${l.date.slice(0,10)}</p><table border="1" cellpadding="6">${Object.entries(l.m).map(([k,v])=>`<tr><td>${k}<td>${v}`).join("")}</table><p>${$("sum").textContent}</p><img width="600" src="${$("pg").toDataURL()}">`)};
+lists();progress();
+</script></body></html>
